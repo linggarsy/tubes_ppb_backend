@@ -7,21 +7,17 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 $data = getRequestBody();
-validateRequired($data, ['email', 'password']);
+validateRequired($data, ['email', 'nama']);
 
-$email    = trim($data['email']);
-$password = $data['password'];
-
-// Validasi format email
-if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-    responseError('Format email tidak valid');
-}
+$email   = trim($data['email']);
+$nama    = trim($data['nama']);
+$fotoUrl = trim($data['foto_url'] ?? '');
 
 $conn = getConnection();
 
-// Cari user berdasarkan email
+// Cek apakah email sudah terdaftar
 $stmt = $conn->prepare(
-    'SELECT u.id, u.email, u.password, u.nama, u.provider,
+    'SELECT u.id, u.email, u.nama, u.provider,
             p.berat_badan, p.target_berat, p.tinggi_badan
      FROM users u
      LEFT JOIN profil p ON p.user_id = u.id
@@ -31,39 +27,62 @@ $stmt->bind_param('s', $email);
 $stmt->execute();
 $result = $stmt->get_result();
 
-if ($result->num_rows === 0) {
+if ($result->num_rows > 0) {
+    // User sudah ada, langsung login
+    $user = $result->fetch_assoc();
     $stmt->close();
     $conn->close();
-    responseError('Email tidak terdaftar');
+
+    $hasFilledData = $user['berat_badan'] > 0;
+
+    responseSuccess([
+        'user_id'         => $user['id'],
+        'email'           => $user['email'],
+        'nama'            => $user['nama'],
+        'provider'        => $user['provider'],
+        'berat_badan'     => (int) $user['berat_badan'],
+        'target_berat'    => (int) $user['target_berat'],
+        'tinggi_badan'    => (int) $user['tinggi_badan'],
+        'has_filled_data' => $hasFilledData,
+    ], 'Login Google berhasil');
 }
 
-$user = $result->fetch_assoc();
+$stmt->close();
+
+// User belum ada, daftarkan dulu
+$stmt = $conn->prepare(
+    'INSERT INTO users (email, password, nama, foto_url, provider) 
+     VALUES (?, ?, ?, ?, ?)'
+);
+$password = password_hash(uniqid(), PASSWORD_BCRYPT); // password random
+$provider = 'google';
+$stmt->bind_param('sssss', $email, $password, $nama, $fotoUrl, $provider);
+
+if (!$stmt->execute()) {
+    $stmt->close();
+    $conn->close();
+    responseError('Gagal mendaftarkan akun Google');
+}
+
+$userId = $stmt->insert_id;
+$stmt->close();
+
+// Buat profil kosong
+$stmt = $conn->prepare(
+    'INSERT INTO profil (user_id, nama) VALUES (?, ?)'
+);
+$stmt->bind_param('is', $userId, $nama);
+$stmt->execute();
 $stmt->close();
 $conn->close();
 
-// Cek apakah akun ini dari Google
-if ($user['provider'] === 'google') {
-    responseError('Akun ini terdaftar via Google, gunakan Sign In with Google');
-}
-
-// Verifikasi password
-if (!password_verify($password, $user['password'])) {
-    responseError('Password salah');
-}
-
-// Hapus password dari response
-unset($user['password']);
-
-// Cek apakah sudah isi data profil
-$hasFilledData = $user['berat_badan'] > 0;
-
 responseSuccess([
-    'user_id'        => $user['id'],
-    'email'          => $user['email'],
-    'nama'           => $user['nama'],
-    'provider'       => $user['provider'],
-    'berat_badan'    => (int) $user['berat_badan'],
-    'target_berat'   => (int) $user['target_berat'],
-    'tinggi_badan'   => (int) $user['tinggi_badan'],
-    'has_filled_data' => $hasFilledData,
-], 'Login berhasil');
+    'user_id'         => $userId,
+    'email'           => $email,
+    'nama'            => $nama,
+    'provider'        => 'google',
+    'berat_badan'     => 0,
+    'target_berat'    => 0,
+    'tinggi_badan'    => 0,
+    'has_filled_data' => false,
+], 'Registrasi Google berhasil');
